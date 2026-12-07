@@ -232,17 +232,24 @@ contract HashwardVaultV2Test is Test {
         bytes memory d = _one(alice, 0.01 ether, "");
         bytes32 next = Lamport.pkh(SEED, 1);
         bytes32[2][256] memory sig = Lamport.sign(SEED, 0, v.digest(CALL, d, "g", next));
-        // find a gas budget that passes the signature check but starves the inner run
-        bool starvedOnce;
-        for (uint256 gas = 450_000; gas < 1_200_000; gas += 5_000) {
-            (bool ok,) = address(v).call{gas: gas}(abi.encodeCall(HashwardVaultV2.act, (CALL, d, "g", next, sig)));
-            if (ok) break;
-            starvedOnce = true;
-            assertEq(v.nonce(), 0);
+        bytes memory relayed = abi.encodeCall(HashwardVaultV2.act, (CALL, d, "g", next, sig));
+        // whatever gas a relayer gives it, the key is either untouched or spent on a send that happened
+        bool reverted;
+        bool landed;
+        for (uint256 gas = 100_000; gas < 1_500_000; gas += 2_000) {
+            uint256 snap = vm.snapshotState();
+            (bool ok,) = address(v).call{gas: gas}(relayed);
+            if (ok) {
+                landed = true;
+                assertEq(v.nonce(), 1);
+                assertEq(alice.balance, 0.01 ether, "key spent without the send");
+            } else {
+                reverted = true;
+                assertEq(v.nonce(), 0, "key spent by a reverted relay");
+            }
+            vm.revertToState(snap);
         }
-        assertTrue(starvedOnce);
-        assertEq(v.nonce(), 1);
-        assertEq(alice.balance, 0.01 ether); // the run that landed was a full one
+        assertTrue(reverted && landed);
     }
 
     // ------------------------------------------------------------ cancelling
