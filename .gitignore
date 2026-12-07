@@ -1,0 +1,14 @@
+# Foundry
+cache/
+out/
+broadcast/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.key
+.proof-seed*
+
+# OS
+.DS_Store
