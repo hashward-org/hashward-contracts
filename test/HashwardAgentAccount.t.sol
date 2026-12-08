@@ -15,6 +15,22 @@ contract Market {
     function rug() external pure {}
 }
 
+/// A token with OpenZeppelin's increaseAllowance, the third way to hand out spending power.
+contract AllowanceToken {
+    mapping(address => mapping(address => uint256)) public allowance;
+    function increaseAllowance(address s, uint256 v) external returns (bool) {
+        allowance[msg.sender][s] += v;
+        return true;
+    }
+}
+
+/// A token that reports failure by returning false instead of reverting.
+contract FalseToken {
+    function transfer(address, uint256) external pure returns (bool) {
+        return false;
+    }
+}
+
 contract HashwardAgentAccountTest is Test {
     bytes32 constant SEED = keccak256("owner words");
     HashwardAgentAccountFactory factory;
@@ -173,6 +189,44 @@ contract HashwardAgentAccountTest is Test {
         vm.stopPrank();
     }
 
+    function test_increaseAllowanceDrawsOnBudget() public {
+        _setUpAgent();
+        AllowanceToken t = new AllowanceToken();
+        HashwardAgentAccount.Call[] memory cs = new HashwardAgentAccount.Call[](2);
+        cs[0] = HashwardAgentAccount.Call(address(a), 0, abi.encodeCall(a.allow, (agent, address(t), AllowanceToken.increaseAllowance.selector, true)));
+        cs[1] = HashwardAgentAccount.Call(address(a), 0, abi.encodeCall(a.setBudget, (agent, address(t), 5 ether)));
+        assertTrue(_owner(cs));
+        vm.startPrank(agent);
+        a.agentCall(address(t), 0, abi.encodeCall(AllowanceToken.increaseAllowance, (other, 3 ether)));
+        assertEq(a.budgetLeft(agent, address(t)), 2 ether);
+        vm.expectRevert(abi.encodeWithSelector(HashwardAgentAccount.OverBudget.selector, address(t)));
+        a.agentCall(address(t), 0, abi.encodeCall(AllowanceToken.increaseAllowance, (other, 3 ether)));
+        vm.stopPrank();
+        assertEq(t.allowance(address(a), other), 3 ether);
+    }
+
+    function test_tokenReturningFalseReverts() public {
+        _setUpAgent();
+        FalseToken t = new FalseToken();
+        HashwardAgentAccount.Call[] memory cs = new HashwardAgentAccount.Call[](2);
+        cs[0] = HashwardAgentAccount.Call(address(a), 0, abi.encodeCall(a.allow, (agent, address(t), FalseToken.transfer.selector, true)));
+        cs[1] = HashwardAgentAccount.Call(address(a), 0, abi.encodeCall(a.setBudget, (agent, address(t), 5 ether)));
+        assertTrue(_owner(cs));
+        vm.prank(agent);
+        vm.expectRevert(abi.encodeWithSelector(HashwardAgentAccount.CallFailed.selector, 0, abi.encode(false)));
+        a.agentCall(address(t), 0, abi.encodeCall(FalseToken.transfer, (bob, 1 ether)));
+        // the failed call did not use up the budget
+        assertEq(a.budgetLeft(agent, address(t)), 5 ether);
+    }
+
+    function test_truncatedTokenCallRefused() public {
+        _setUpAgent();
+        bytes memory short = abi.encodePacked(DrillToken.transfer.selector, bytes32(uint256(uint160(bob))));
+        vm.prank(agent);
+        vm.expectRevert(abi.encodeWithSelector(HashwardAgentAccount.NotAllowed.selector, address(token), DrillToken.transfer.selector));
+        a.agentCall(address(token), 0, short);
+    }
+
     function test_sessionExpires() public {
         _setUpAgent();
         vm.warp(block.timestamp + 7 days);
@@ -237,5 +291,22 @@ contract HashwardAgentAccountTest is Test {
         }
         assertLe(sent, 0.1 ether);
         assertEq(bob.balance, sent);
+    }
+
+    function testFuzz_agentNeverExceedsTokenBudget(uint96[6] memory amounts, uint8 days_) public {
+        _setUpAgent();
+        uint256 sent;
+        for (uint256 i; i < amounts.length; ++i) {
+            uint256 v = uint256(amounts[i]) % 12 ether;
+            vm.prank(agent);
+            try a.agentCall(address(token), 0, abi.encodeCall(DrillToken.transfer, (bob, v))) {
+                sent += v;
+            } catch {}
+        }
+        assertLe(sent, 10 ether);
+        assertEq(token.balanceOf(bob), sent);
+        // a new day brings the full budget back, never more
+        vm.warp(block.timestamp + 1 days + uint256(days_) * 1 hours);
+        assertEq(a.budgetLeft(agent, address(token)), 10 ether);
     }
 }

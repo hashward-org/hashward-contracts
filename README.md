@@ -45,7 +45,7 @@ forge build
 forge test
 ```
 
-85 tests across five suites, including fuzz tests of the agent account's daily cap and of the EIP-191 message hash. `test/vectors/browser.json` is a signature made by the TypeScript signer; the Solidity tests check it, so the two implementations can't drift apart.
+89 tests across five suites, including fuzz tests of the agent account's daily cap and token budgets, and of the EIP-191 message hash. `test/vectors/browser.json` is a signature made by the TypeScript signer; the Solidity tests check it, so the two implementations can't drift apart.
 
 ## Deploy
 
